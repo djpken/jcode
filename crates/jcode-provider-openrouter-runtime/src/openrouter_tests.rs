@@ -356,9 +356,65 @@ fn named_openai_compatible_provider_uses_per_model_image_input_support() {
 }
 
 #[test]
+fn named_openai_compatible_model_with_omitted_input_defaults_to_text_only() {
+    let _lock = ENV_LOCK.lock();
+    let _namespace = EnvVarGuard::remove("JCODE_OPENROUTER_CACHE_NAMESPACE");
+
+    let profile = jcode_base::config::NamedProviderConfig {
+        base_url: "http://localhost:1234/v1".to_string(),
+        auth: jcode_base::config::NamedProviderAuth::None,
+        default_model: Some("text-model".to_string()),
+        models: vec![jcode_base::config::NamedProviderModelConfig {
+            id: "text-model".to_string(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+
+    let provider = OpenRouterProvider::new_named_openai_compatible("local-compat", &profile)
+        .expect("local named profile should initialize without auth");
+
+    assert!(!provider.supports_image_input());
+}
+
+#[test]
+fn named_openai_compatible_model_with_empty_input_defaults_to_text_only() {
+    let _lock = ENV_LOCK.lock();
+    let _namespace = EnvVarGuard::remove("JCODE_OPENROUTER_CACHE_NAMESPACE");
+
+    let profile = jcode_base::config::NamedProviderConfig {
+        base_url: "http://localhost:1234/v1".to_string(),
+        auth: jcode_base::config::NamedProviderAuth::None,
+        default_model: Some("text-model".to_string()),
+        models: vec![jcode_base::config::NamedProviderModelConfig {
+            id: "text-model".to_string(),
+            input: Vec::new(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+
+    let provider = OpenRouterProvider::new_named_openai_compatible("local-compat", &profile)
+        .expect("local named profile should initialize without auth");
+
+    assert!(!provider.supports_image_input());
+}
+
+#[test]
 fn direct_deepseek_profile_does_not_advertise_image_input_support() {
     let provider = OpenRouterProvider {
         profile_id: Some("deepseek".to_string()),
+        supports_provider_features: false,
+        ..make_custom_compatible_provider()
+    };
+
+    assert!(!provider.supports_image_input());
+}
+
+#[test]
+fn direct_zai_profile_does_not_advertise_image_input_support() {
+    let provider = OpenRouterProvider {
+        profile_id: Some("zai".to_string()),
         supports_provider_features: false,
         ..make_custom_compatible_provider()
     };
@@ -1150,7 +1206,7 @@ fn test_parse_model_spec() {
     assert_eq!(model, "anthropic/claude-sonnet-4");
     let provider = provider.expect("provider");
     assert_eq!(provider.name, "Fireworks");
-    assert!(provider.allow_fallbacks);
+    assert!(!provider.allow_fallbacks);
 
     let (model, provider) = parse_model_spec("anthropic/claude-sonnet-4@Fireworks!");
     assert_eq!(model, "anthropic/claude-sonnet-4");
@@ -1166,6 +1222,22 @@ fn test_parse_model_spec() {
     let (model, provider) = parse_model_spec("anthropic/claude-sonnet-4@auto");
     assert_eq!(model, "anthropic/claude-sonnet-4");
     assert!(provider.is_none());
+}
+
+#[test]
+fn fork_preserves_explicit_provider_pin() {
+    let provider = make_provider();
+    provider
+        .set_model("z-ai/glm-5.2@Novita")
+        .expect("set explicitly pinned model");
+
+    let fork = provider.fork();
+
+    assert_eq!(fork.model(), "z-ai/glm-5.2");
+    assert_eq!(
+        fork.explicit_provider_pin_for_current_model().as_deref(),
+        Some("Novita")
+    );
 }
 
 fn make_endpoint(name: &str, throughput: f64, uptime: f64, cache: bool, cost: f64) -> EndpointInfo {
@@ -1332,6 +1404,24 @@ fn direct_deepseek_profile_exposes_max_reasoning_effort() {
         .set_reasoning_effort("max")
         .expect("DeepSeek direct profile should accept max effort");
     assert_eq!(provider.reasoning_effort().as_deref(), Some("max"));
+}
+
+#[test]
+fn direct_zai_profile_exposes_openai_reasoning_effort_ladder() {
+    let provider = OpenRouterProvider {
+        profile_id: Some("zai".to_string()),
+        supports_provider_features: false,
+        ..make_custom_compatible_provider()
+    };
+
+    assert_eq!(
+        provider.available_efforts(),
+        jcode_provider_core::OPENAI_SELECTABLE_EFFORTS
+    );
+    provider
+        .set_reasoning_effort("xhigh")
+        .expect("Z.AI Coding Plan should accept xhigh effort");
+    assert_eq!(provider.reasoning_effort().as_deref(), Some("xhigh"));
 }
 
 #[test]
@@ -2441,13 +2531,13 @@ fn jcode_subscription_runtime_has_explicit_display_and_route_identity() {
     );
 
     let provider = OpenRouterProvider::new().expect("build jcode subscription runtime");
-    assert_eq!(provider.runtime_display_name(), "Jcode Hosted Models");
-    assert_eq!(Provider::display_name(&provider), "Jcode Hosted Models");
+    assert_eq!(provider.runtime_display_name(), "Jcode Subscription");
+    assert_eq!(Provider::display_name(&provider), "Jcode Subscription");
     assert_eq!(Provider::name(&provider), "openrouter");
     assert_eq!(
         provider.direct_openai_compatible_route_parts(),
         Some((
-            "Jcode Hosted Models".to_string(),
+            "Jcode Subscription".to_string(),
             "jcode-subscription".to_string(),
             jcode_base::subscription_catalog::DEFAULT_JCODE_API_BASE.to_string(),
         ))

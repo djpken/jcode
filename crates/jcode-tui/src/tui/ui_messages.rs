@@ -541,13 +541,10 @@ pub(crate) fn render_system_message(
     width: u16,
     _diff_mode: crate::config::DiffDisplayMode,
 ) -> Vec<Line<'static>> {
-    if let Some(title) = msg.title.as_deref() {
-        if title == "Reload" {
-            return render_reload_system_message(msg, width);
-        }
-        if title == "Connection" {
-            return render_connection_system_message(msg, width);
-        }
+    if let Some(title) = msg.title.as_deref()
+        && title == "Connection"
+    {
+        return render_connection_system_message(msg, width);
     }
 
     if msg
@@ -1438,7 +1435,7 @@ fn wrap_todo_detail(value: &str, width: usize) -> Vec<String> {
     chunks
 }
 
-/// Plan-level intent lines shown once above the todo groups.
+/// Plan-level assessment lines shown once above the todo groups.
 fn push_todo_plan_details(
     lines: &mut Vec<Line<'static>>,
     plan: &crate::todo::TodoPlan,
@@ -1446,31 +1443,34 @@ fn push_todo_plan_details(
     inner_width: usize,
     compact_details: bool,
 ) {
-    if let Some(state) = plan.understands_user_intent {
-        lines.push(todo_card_line(
-            vec![
-                Span::styled(
-                    "Understands user intent ",
-                    Style::default().fg(todo_label_color()),
-                ),
-                Span::styled(
-                    state.as_str().to_string(),
-                    Style::default().fg(todo_score_color()),
-                ),
-            ],
-            base_indent,
-            inner_width,
-        ));
-    }
-    if let Some(intention) = plan
+    let intention = plan
         .user_intention
         .as_deref()
         .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
+        .filter(|value| !value.is_empty());
+    if let Some(state) = plan.understands_user_intent {
+        let state_color = match state {
+            crate::todo::IntentUnderstanding::Uncertain => todo_failure_color(),
+            crate::todo::IntentUnderstanding::Partial => todo_warning_color(),
+            crate::todo::IntentUnderstanding::Clear
+            | crate::todo::IntentUnderstanding::Complete => todo_score_color(),
+        };
+        let mut spans = vec![
+            Span::styled("Intent ", Style::default().fg(todo_label_color())),
+            Span::styled(state.as_str().to_string(), Style::default().fg(state_color)),
+            Span::styled(": ", Style::default().fg(todo_label_color())),
+        ];
+        if let Some(intention) = intention {
+            spans.push(Span::styled(
+                intention.to_string(),
+                Style::default().fg(todo_meta_color()),
+            ));
+        }
+        lines.push(todo_card_line(spans, base_indent, inner_width));
+    } else if let Some(intention) = intention {
         push_todo_detail(
             lines,
-            "User intention",
+            "Intent",
             intention,
             base_indent,
             inner_width,
@@ -1645,6 +1645,22 @@ fn render_todo_plan_update(
     let Some(update) = plan_update else {
         return Vec::new();
     };
+    let intent_is_unclear = !crate::todo::intent_understanding_passes(
+        update
+            .after
+            .as_ref()
+            .and_then(|plan| plan.understands_user_intent),
+    );
+    if !update
+        .fields
+        .contains(&crate::todo::TodoPlanField::UnderstandsUserIntent)
+        && !(intent_is_unclear
+            && update
+                .fields
+                .contains(&crate::todo::TodoPlanField::UserIntention))
+    {
+        return Vec::new();
+    }
     let centered = markdown::center_code_blocks();
     let card_width = if centered {
         (width.saturating_sub(4) as usize).min(120)
@@ -1681,16 +1697,19 @@ fn render_todo_plan_update(
                 base_indent,
                 inner_width,
             ),
-            crate::todo::TodoPlanField::UserIntention => push_todo_text_update(
-                &mut lines,
-                "User intention",
-                update
-                    .after
-                    .as_ref()
-                    .and_then(|plan| plan.user_intention.as_deref()),
-                base_indent,
-                inner_width,
-            ),
+            crate::todo::TodoPlanField::UserIntention if intent_is_unclear => {
+                push_todo_text_update(
+                    &mut lines,
+                    "User intention",
+                    update
+                        .after
+                        .as_ref()
+                        .and_then(|plan| plan.user_intention.as_deref()),
+                    base_indent,
+                    inner_width,
+                )
+            }
+            crate::todo::TodoPlanField::UserIntention => {}
         }
     }
 
@@ -2403,52 +2422,6 @@ fn render_scheduled_tool_message(msg: &DisplayMessage, width: u16) -> Option<Vec
         left_pad_lines_for_centered_mode(&mut lines, width);
     }
     Some(lines)
-}
-
-fn render_reload_system_message(msg: &DisplayMessage, width: u16) -> Vec<Line<'static>> {
-    let centered = markdown::center_code_blocks();
-    let border_style = Style::default().fg(rgb(120, 180, 255));
-    let label_style = Style::default().fg(dim_color());
-    let text_style = Style::default().fg(rgb(220, 236, 255));
-    let max_box_width = if centered {
-        (width.saturating_sub(4) as usize).min(96)
-    } else {
-        (width.saturating_sub(2) as usize).min(88)
-    }
-    .max(20);
-    let inner_width = max_box_width.saturating_sub(4).max(1);
-
-    let mut box_content = Vec::new();
-    let mut non_empty_lines = msg
-        .content
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .peekable();
-
-    if non_empty_lines.peek().is_none() {
-        box_content.push(Line::from(Span::styled("No reload details.", label_style)));
-    } else {
-        for (idx, line) in non_empty_lines.enumerate() {
-            if idx > 0 {
-                box_content.push(Line::from(""));
-            }
-            for chunk in split_by_display_width(line, inner_width) {
-                box_content.push(Line::from(Span::styled(chunk, text_style)));
-            }
-        }
-    }
-
-    let mut lines = render_rounded_box(
-        width_stable_system_title("⚡ reload", "reload"),
-        box_content,
-        max_box_width,
-        border_style,
-    );
-    if centered {
-        left_pad_lines_for_centered_mode(&mut lines, width);
-    }
-    lines
 }
 
 fn split_resume_hint(detail: &str) -> (&str, Option<&str>) {
@@ -4196,6 +4169,25 @@ pub(crate) fn render_tool_message(
             ]);
             lines.push(super::truncate_line_with_ellipsis_to_width(
                 &detail_line,
+                row_width,
+            ));
+        }
+    }
+
+    if tools_ui::canonical_tool_name(&tc.name) == "bash"
+        && tools_ui::show_bash_output()
+        && msg.content.trim() != "Command completed successfully (no output)"
+    {
+        const MAX_COLLAPSED_OUTPUT_LINES: usize = 3;
+        let output_lines = msg.content.lines().filter(|line| !line.trim().is_empty());
+        let total = output_lines.clone().count();
+        for output in output_lines.skip(total.saturating_sub(MAX_COLLAPSED_OUTPUT_LINES)) {
+            let output_line = Line::from(vec![
+                Span::raw("      "),
+                Span::styled(output.to_string(), Style::default().fg(dim_color())),
+            ]);
+            lines.push(super::truncate_line_with_ellipsis_to_width(
+                &output_line,
                 row_width,
             ));
         }
